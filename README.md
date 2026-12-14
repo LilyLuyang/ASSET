@@ -21,7 +21,7 @@ The current configuration uses a **10,001-bp sequence window** centered on a can
 - [Installation](#installation)
 - [Input data](#input-data)
 - [Training](#training)
-- [Model architecture and objective](#model-architecture-and-objective)
+- [Model architecture](#model-architecture-and-objective)
 - [Ablation experiments](#ablation-experiments)
 - [Validation and model selection](#validation-and-model-selection)
 - [Outputs and resuming training](#outputs-and-resuming-training)
