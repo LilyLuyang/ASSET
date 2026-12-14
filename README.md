@@ -46,12 +46,6 @@ git clone https://github.com/LilyLuyang/ASSET.git
 cd ASSET
 ```
 
-The commands below assume the training script is named `ASSET_ablation_v2.py`. If a downloaded copy is named `ASSET_ablation_v2(1).py`, save a copy under the command-line filename first:
-
-```bash
-cp 'ASSET_ablation_v2(1).py' ASSET_ablation_v2.py
-```
-
 ### 2. Create and activate the conda environment
 
 Place the accompanying `environment.yml` in the repository root, then run:
