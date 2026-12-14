@@ -1,6 +1,6 @@
 # ASSET
 
-**Joint splice-site classification and tissue-specific usage prediction from DNA sequence.**
+**Task 1: splice-site classification and tissue-specific usage prediction from DNA sequence.**
 
 ASSET combines dilated residual convolutions, a Transformer encoder, and gated feature fusion to predict the splicing status and usage of a candidate splice site across tissues. This guide documents the training and ablation implementation in `ASSET_splice_site_prediction.py`.
 
