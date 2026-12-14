@@ -131,49 +131,6 @@ TEST_H5 = "hippocampus_liver_skin_10001bp_test.h5"
 
 Relative paths are resolved from the working directory used to launch the script. Only `TRAIN_H5` and `VAL_H5` are loaded during training. `TEST_H5` names a held-out dataset for separate evaluation.
 
-### Recommended compact HDF5 layout
-
-Here, `N` is the number of candidate sites and `T = 3` is the number of tissues.
-
-| Dataset | Shape | Content | Requirement |
-| --- | --- | --- | --- |
-| `X` | `(N, 10001, 4)` | Numeric nucleotide encoding in A, C, G, T channel order | Required |
-| `Y` | `(N, 9)` | Center-site classification and usage targets | Required |
-| `M` | `(N, 3)` | Reliability mask; positive entries mark usable tissue-site observations | Required |
-| `D` | `(N, 3)` | Per-tissue sequencing depth | Optional; enables depth weighting |
-| `region` | `(N,)` | Chromosome or region identifiers | Required with the default competition channel |
-| `site_pos` | `(N,)` | Integer genomic coordinates of the center sites | Required with the default competition channel |
-| `gene` | `(N,)` | Gene identifiers | Required to activate the current tissue-balanced or gene-based sampler |
-
-Record the tissue order as an HDF5 attribute:
-
-```python
-f.attrs["tissues"] = "hippocampus,liver,skin"
-```
-
-Use the exact comma-separated order, without spaces after the commas. The loader validates label and mask channel counts and checks tissue order when this attribute is present.
-
-Dense labels are also supported: `Y` may have shape `(N, 10001, 9)` with `M` shaped `(N, 10001, 3)`. The loader selects index 5,000. **Depth `D` remains `(N, 3)` in both layouts.** Keep `Y` and `M` consistently compact or dense.
-
-### Target channels
-
-| Tissue | Non-spliced target | Spliced target | Usage target |
-| --- | --- | --- | --- |
-| Hippocampus | `Y[:, 0]` | `Y[:, 1]` | `Y[:, 2]` |
-| Liver | `Y[:, 3]` | `Y[:, 4]` | `Y[:, 5]` |
-| Skin | `Y[:, 6]` | `Y[:, 7]` | `Y[:, 8]` |
-
-Each classification pair is `[1, 0]` for a non-spliced site or `[0, 1]` for a spliced site. A pair of `[0, 0]` is treated as unlabeled. Usage targets are fractions in `[0, 1]`. Classification uses reliable, labeled observations; usage supervision uses the subset labeled as spliced.
-
-Store finite values in `Y`, including zero placeholders for missing usage targets, and use `M` and the classification labels to exclude unavailable observations. NaN placeholders can propagate through the tissue-deviation loss even when the corresponding observations are masked.
-
-### Candidate-site competition channel and sequence orientation
-
-With `USE_COMPETITION_CHANNEL = True`, the loader appends a fifth channel marking other candidate sites in the same region within the sequence window. The center position is set to zero. **Keep four channels in the stored `X`; the loader constructs the fifth channel.**
-
-The implementation maps increasing genomic coordinates to increasing sequence indices and does not read strand metadata. DNA orientation must therefore match the coordinate offsets used to build this channel. For negative-strand windows already reverse-complemented into transcript orientation, the channel requires a corresponding strand-aware adaptation. Alternatively, set `USE_COMPETITION_CHANNEL = False` and train a four-channel model consistently. Input-channel configuration and orientation must match between training and prediction.
-
-Train, validation, and test splits are supplied externally. The loader does not enforce chromosome separation or prevent overlapping windows across splits; establish the intended split during preprocessing.
 
 ## Training
 
@@ -192,18 +149,18 @@ Reduce `BATCH_SIZE_PER_GPU` if the run exceeds available GPU memory. Worker coun
 Inspect the available options and ablations:
 
 ```bash
-python ASSET_ablation_v2.py --help
-python ASSET_ablation_v2.py --list
+python ASSET_splice_site_prediction.py --help
+python ASSET_splice_site_prediction.py --list
 ```
 
 ### Single-GPU training
 
 ```bash
-CUDA_VISIBLE_DEVICES=0 python ASSET_ablation_v2.py \
+CUDA_VISIBLE_DEVICES=0 python ASSET_splice_site_prediction.py \
   --ablate none \
   --seed 42 \
   --epochs 30 \
-  --save-root ./ablations_v2
+  --save-root ./outs
 ```
 
 A plain Python launch runs one process on one GPU.
@@ -214,11 +171,11 @@ A plain Python launch runs one process on one GPU.
 CUDA_VISIBLE_DEVICES=0,1,2,3 torchrun \
   --standalone \
   --nproc_per_node=4 \
-  ASSET_ablation_v2.py \
+  ASSET_splice_site_prediction.py \
   --ablate none \
   --seed 42 \
   --epochs 30 \
-  --save-root ./ablations_v2
+  --save-root ./outs
 ```
 
 Set the visible GPU list and `--nproc_per_node` to match the resources allocated to the job. `torchrun` configures the NCCL process group. On a cluster, launch it within a job allocation; a bare `srun python ...` does not configure this script's distributed mode.
@@ -231,7 +188,7 @@ Set the visible GPU list and `--nproc_per_node` to match the resources allocated
 | `--seed` | `42` | Set the experiment seed |
 | `--epochs` | `30` | Set the total training budget |
 | `--val-every` | `1` | Validate every N epochs; the first epoch of a run or resume and the final epoch are also validated |
-| `--save-root` | `./ablations_v2` | Set the parent output directory |
+| `--save-root` | `./outs` | Set the parent output directory |
 | `--list` | Off | Print the ablation catalogue and exit |
 | `--help` | Off | Show command-line help |
 
@@ -239,131 +196,6 @@ Configure data paths, batch size, workers, and other hyperparameters in the scri
 
 ## Model architecture and objective
 
-### Architecture
-
-```mermaid
-flowchart TD
-    A["DNA and candidate-site channel"] --> B["Projection and dilated CNN"]
-    B --> C["Downsampling and Transformer"]
-    C --> D["Projection and upsampling"]
-    B --> E["Gated feature fusion"]
-    D --> E
-    E --> F["Center-site representation"]
-    F --> G["Tissue classification heads"]
-    F --> H["Shared and tissue-specific usage heads"]
-```
-
-In the full model, the Transformer processes the downsampled local CNN representation. The local representation also passes directly to the fusion module.
-
-| Component | Default implementation |
-| --- | --- |
-| Input projection | 1 × 1 convolution to 128 features |
-| Local encoder | Nine residual blocks, two kernel-size-7 convolutions per block, dilations `[1, 2, 4, 8, 16, 32, 64, 128, 256]` |
-| Local normalization and activation | GroupNorm with eight groups and GELU |
-| Global downsampling | Kernel-size-9 convolution with stride 8, producing 1,251 tokens |
-| Transformer | Six encoder layers, eight attention heads, feature width 128, feed-forward width 512 |
-| Global reconstruction | Projection followed by linear interpolation to 10,001 positions |
-| Fusion | Learned element-wise gate combining local and global features, followed by GroupNorm |
-| Readout | Features at position 5,000 |
-| Classification | One two-logit MLP per tissue |
-| Usage | One shared usage logit plus centered tissue-specific residual logits |
-
-The implementation class is `FractalTransformerRevised`. Training explicitly supplies the tissue count and input-channel count. Use the same explicit arguments when constructing a model for prediction.
-
-### Training objective
-
-The objective combines classification and usage supervision:
-
-- **Classification:** weighted cross-entropy over reliable labeled observations, with class weights `[1.0, 1.5]` and label smoothing `0.05`.
-- **Usage fit:** soft-target binary cross-entropy with target entropy subtracted, giving a Bernoulli KL form. An ablation replaces this fit term with Huber loss.
-- **Usage agreement:** weighted Pearson and concordance correlation coefficient (CCC) losses encourage correlation and agreement with observed usage.
-- **Tissue deviation:** a correlation term compares predicted and observed deviations from each site's mean across its valid spliced tissues, using sites valid in at least two tissues.
-
-Default coefficients are `LAMBDA_USAGE = 2.0`, `LAMBDA_PEARSON = 1.0`, `LAMBDA_CCC = 0.5`, and `LAMBDA_DELTA = 0.75`. Tissue contributions use equal weighting among active tissues by default. The tissue-deviation term is added to the usage sum before normalization by the active usage-tissue weights.
-
-When `D` is available, usage weights follow the square root of depth capped at 100 and are normalized within the selected observations. Missing or all-zero depths use uniform weights. Per-tissue Pearson and CCC terms require at least 16 eligible observations and nonconstant usage targets.
-
-### Optimization and augmentation
-
-| Setting | Default |
-| --- | --- |
-| Optimizer | AdamW |
-| Base learning rate | `5e-5` |
-| Transformer learning-rate multiplier | `0.5` |
-| Usage-head learning-rate multiplier | `0.5` |
-| Weight decay | `1e-2` |
-| Adam betas | `(0.9, 0.98)` |
-| Schedule | Three warmup epochs followed by cosine decay; base-group floor `1e-6` |
-| Gradient clipping | Maximum norm `1.0` |
-| Precision | CUDA automatic mixed precision with gradient scaling |
-| Early stopping | Disabled |
-| Distal masking | On 30% of training examples, zero all input channels outside ±500 bp |
-| Reverse-complement augmentation | Disabled |
-
-Validation data are loaded without training augmentations. The learning-rate multipliers above reflect the actual optimizer groups; older comments and status messages in the script describe different usage-head ratios.
-
-## Ablation experiments
-
-For example, remove the global Transformer branch:
-
-```bash
-torchrun --standalone --nproc_per_node=4 ASSET_ablation_v2.py \
-  --ablate no-global \
-  --seed 42 \
-  --epochs 30 \
-  --save-root ./ablations_v2
-```
-
-Use the same dataset splits, epoch budget, hardware configuration, and seed set when comparing configurations.
-
-| Ablation | Configuration change |
-| --- | --- |
-| `none` | Reference configuration |
-| `no-global` | Remove the Transformer branch |
-| `no-local` | Remove the dilated CNN; the Transformer receives projected input features |
-| `no-dilation` | Use dilation 1 in all nine local blocks |
-| `short-dilations` | Use six blocks with dilations `[1, 2, 4, 8, 16, 32]` |
-| `no-gated-residual` | Use ordinary residual additions in local blocks |
-| `fusion-sum` | Sum local and global representations |
-| `fusion-concat` | Project concatenated local and global representations |
-| `shallow-transformer` | Reduce the Transformer to two layers |
-| `shared-heads` | Use shared classification and usage output modules |
-| `balance-sample` | Weight tissue losses by their active sample counts |
-| `balance-sqrt` | Weight tissue losses by the square root of their active sample counts |
-| `liver-downweight` | Apply a liver loss multiplier of `0.3` |
-| `liver-upweight` | Apply a liver loss multiplier of `3.0` |
-| `usage-shared-delta` | Select shared-plus-residual usage heads; already enabled in the reference |
-| `usage-film` | Use a shared usage head with tissue-specific FiLM modulation |
-| `distal-mask` | Mask outside ±500 bp with probability `0.30`; already enabled in the reference |
-| `distal-mask-strong` | Mask outside ±300 bp with probability `0.50` |
-| `competition-channel` | Enable the fifth input channel; already enabled in the reference |
-| `mindist-full` | Select candidate sites separated by at least 10,001 bp before sampler padding |
-| `mindist-5k` | Select candidate sites separated by at least 5,000 bp before sampler padding |
-| `gene-cap8` | Sample up to eight sites per gene before distributed padding |
-| `gene-cap4` | Sample up to four sites per gene before distributed padding |
-| `gene-sqrt` | Sample with weights inverse to the square root of sites per gene |
-| `huber-usage` | Replace the usage BCE fit term with Huber loss |
-| `no-fusion-norm` | Remove normalization after feature fusion |
-
-**Sampling configuration matters.** The default `TISSUE_SAMPLING = "inverse"` takes precedence over gene and minimum-distance sampling. To run those comparisons, set `TISSUE_SAMPLING = "none"` for both the corresponding reference and ablation runs, use a fresh output root, and provide `gene` metadata. Minimum-distance sampling also requires `region` and `site_pos`.
-
-The current tissue-balanced sampler also requires the `gene` dataset to be present, although its sampling weights are calculated from `M`. Without `gene`, the script warns and falls back to ordinary sampling. The default tissue sampler draws with replacement and caps relative sampling weights at 5.
-
-Minimum-distance constraints apply to distinct selected sites within each region. The sampler may repeat selected sites to maintain a fixed epoch length, even on one GPU; distributed padding may introduce additional repeats.
-
-The `usage-shared-delta`, `distal-mask`, and `competition-channel` entries currently reproduce their respective default settings. Treat them as configuration aliases, rather than evidence from a changed component.
-
-For repeated runs with several seeds:
-
-```bash
-for seed in 42 1 7; do
-  torchrun --standalone --nproc_per_node=4 ASSET_ablation_v2.py \
-    --ablate none \
-    --seed "$seed" \
-    --epochs 30 \
-    --save-root ./ablations_v2
-done
-```
 
 ## Validation and model selection
 
@@ -400,7 +232,7 @@ The training script does not evaluate the held-out test file. Perform final test
 
 ## Outputs and resuming training
 
-For `--ablate none --seed 42 --save-root ./ablations_v2`, the run directory is `ablations_v2/none/`.
+For `--ablate none --seed 42 --save-root ./outs`, the run directory is `outs/none/`.
 
 | Output within the run directory | Description |
 | --- | --- |
@@ -425,7 +257,7 @@ Console and CSV epoch indices start at zero, while checkpoint filenames start at
 
 ## Loading a checkpoint for prediction
 
-The following example predicts one batch from the held-out HDF5 file using a trusted checkpoint produced by this script. Use the training source version, tissue order, sequence orientation, and data conventions that produced the checkpoint. The example expects the script to be importable as `ASSET_ablation_v2`.
+The following example predicts one batch from the held-out HDF5 file using a trusted checkpoint produced by this script. Use the training source version, tissue order, sequence orientation, and data conventions that produced the checkpoint. The example expects the script to be importable as `outs`.
 
 ```python
 import json
@@ -433,9 +265,9 @@ from pathlib import Path
 
 import torch
 from torch.utils.data import DataLoader
-import ASSET_ablation_v2 as asset
+import ASSET_splice_site_prediction as asset
 
-run_dir = Path("ablations_v2/none")
+run_dir = Path("outs/none")
 with (run_dir / "config.json").open() as handle:
     config = json.load(handle)
 
@@ -450,7 +282,7 @@ dataset = asset.SpliceH5Dataset(asset.TEST_H5, training=False)
 loader = DataLoader(dataset, batch_size=1, shuffle=False, num_workers=0)
 
 device = torch.device("cuda:0")
-model = asset.FractalTransformerRevised(
+model = asset.model(
     input_channels=dataset.n_channels,
     tissues=asset.TISSUES_N,
     seq_len=asset.SEQ_LEN,
