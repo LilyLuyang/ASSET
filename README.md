@@ -212,7 +212,7 @@ flowchart TD
 
 | Prediction task | Metrics |
 | --- | --- |
-| Splicing status | AUROC, average precision (labeled AUPRC), binary F1, Top-1, Top-0.5 |
+| Splice site classification | Top-1 accuracy, Top-0.5 accuracy, AUROC, AUPRC, binary F1|
 | Usage at true spliced sites | Pearson correlation, Spearman correlation, MAE, RMSE, and sample count |
 | Usage by read depth | Correlations for depth thresholds 0, 10, and 30 |
 | Tissue-specific deviation | Pearson and Spearman correlations between within-site centered tissue usages |
