@@ -21,7 +21,7 @@ The current configuration uses a **10,001-bp sequence window** centered on a can
 - [Installation](#installation)
 - [Input data](#input-data)
 - [Training](#training)
-- [Model architecture](#model-architecture-and-objective)
+- [Model architecture](#model-architecture)
 - [Ablation experiments](#ablation-experiments)
 - [Validation and model selection](#validation-and-model-selection)
 - [Outputs and resuming training](#outputs-and-resuming-training)
@@ -202,7 +202,7 @@ flowchart TD
     B --> C["Global context modeling"]
     B --> D["Gated feature fusion"]
     C --> D
-    D --> E["Splicing-status prediction"]
+    D --> E["Splicing-site prediction"]
     D --> F["Tissue-specific usage prediction"]
 ```
 
