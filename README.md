@@ -2,7 +2,7 @@
 
 **Joint splice-site classification and tissue-specific usage prediction from DNA sequence.**
 
-ASSET combines dilated residual convolutions, a Transformer encoder, and gated feature fusion to predict the splicing status and usage of a candidate splice site across tissues. This guide documents the training and ablation implementation in `ASSET_ablation_v2.py`.
+ASSET combines dilated residual convolutions, a Transformer encoder, and gated feature fusion to predict the splicing status and usage of a candidate splice site across tissues. This guide documents the training and ablation implementation in `ASSET_splice_site_prediction.py`.
 
 The current configuration uses a **10,001-bp sequence window** centered on a candidate site and predicts outputs for **hippocampus, liver, and skin**. For each tissue, the model produces two classification logits, representing non-spliced and spliced states, and one usage logit. Usage supervision applies to reliable, experimentally labeled spliced sites.
 
@@ -194,8 +194,17 @@ Set the visible GPU list and `--nproc_per_node` to match the resources allocated
 
 Configure data paths, batch size, workers, and other hyperparameters in the script. There are no `--batch-size`, `--device`, `--train-h5`, `--resume`, or standalone evaluation arguments in this entry point.
 
-## Model architecture and objective
-
+## Model architecture 
+ASSET extracts local sequence features, models long-distance sequence context, and integrates both representations through gated fusion to jointly predict splicing status and tissue-specific splice-site usage.
+```mermaid
+flowchart TD
+    A["Input sequence"] --> B["Local feature extraction"]
+    B --> C["Global context modeling"]
+    B --> D["Gated feature fusion"]
+    C --> D
+    D --> E["Splicing-status prediction"]
+    D --> F["Tissue-specific usage prediction"]
+```
 
 ## Validation and model selection
 
